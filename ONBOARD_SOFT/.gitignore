@@ -1,0 +1,9 @@
+storage/
+
+Scripts/
+Lib/
+Include/
+
+*.log
+*.conf
+*.cfg
