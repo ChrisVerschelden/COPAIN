@@ -1,13 +1,15 @@
-import 'package:english_words/english_words.dart';
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:copain/ioHandlers/local_files.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_bluetooth_serial/flutter_bluetooth_serial.dart';
 import 'package:provider/provider.dart';
 
 import 'screens/copain_screen.dart';
 import 'screens/create_screen.dart';
 import 'screens/play_screen.dart';
-
-import 'dart:io';
-
 
 void main() async {
   runApp(CopainApp());
@@ -32,11 +34,170 @@ class CopainApp extends StatelessWidget {
   }
 }
 
-class CopainAppState extends ChangeNotifier {
-  var current = WordPair.random();
 
-  void getNext(){
-    current = WordPair.random();
+class CopainAppState extends ChangeNotifier {
+
+
+  Map<String, dynamic> copain = {
+    "copain_id": "",
+    "battery": 0,
+    "version": "0.0.0",
+    "isDataSync": false,
+    "lastSync": DateTime.now().subtract(Duration(days: 69420)),
+    "storageUse": 0,
+    "storageMax": 0,
+  };
+
+  set copainId(String copainId) {
+    copain['copain_id'] = copainId;
+  }
+
+  set copainBattery(int battery) {
+    copain['battery'] = battery;
+  }
+
+  set copainVersion(String version) {
+    copain['version'] = version;
+  }
+
+  set copainIsDataSync(bool isDataSync) {
+    copain['isDataSync'] = isDataSync;
+  }
+
+  set copainLastSync(DateTime lastSync) {
+    copain['lastSync'] = lastSync;
+  }
+
+  set copainStorageUse(int storageUse) {
+    copain['storageUse'] = storageUse;
+  }
+
+  set copainStorageMax(int storageMax) {
+    copain['storageMax'] = storageMax;
+  }
+
+
+
+  Map<String, dynamic> otherCopains = {
+    // 'LcUHlhHolfrEAmbt-Dzn1cTUhMNDC9jDPrQ3tDJ7_Sc' : {
+    //   "owner": "Chris",
+    //   "version": "1.0.0",
+    // },
+    // "GuL8f2p72011h4-U2aj56dS9T45V4H3R0p2Cw-PRFKo": {
+    //   "owner": "Soline",
+    //   "version": "1.0.0",
+    // },
+  };
+  var mostRecentCopainVersion = '1.0.1';
+
+  Future<void> saveContextToStorage() async {
+    var data = {
+        'copain': {
+          "copain_id": copain['copain_id'],
+          "battery": copain['battery'],
+          "version": copain['version'],
+          "isDataSync": copain['isDataSync'],
+          "lastSync": copain['lastSync'].toString(),
+          "storageUse": copain['storageUse'],
+          "storageMax": copain['storageMax'],
+        },
+        'otherCopains': otherCopains,
+    };
+    await LocalFilesManagement().writeAppData(jsonEncode(data));
+  }
+
+  void loadContextFromStorage() {
+    var data = {};
+    LocalFilesManagement().readAppData().then((value) {
+      data = jsonDecode(value);
+      print(data);
+
+      copainId = data['copain']['copain_id'] as String;
+      copainBattery = data['copain']['battery'] as int;
+      copainVersion = data['copain']['version'] as String;
+      copainIsDataSync = data['copain']['isDataSync'] as bool;
+      copainLastSync = DateTime.parse(data['copain']['lastSync']);
+      copainStorageUse = data['copain']['storageUse'] as int;
+      copainStorageMax = data['copain']['storageMax'] as int;
+      
+      data['otherCopains'].forEach((k,v) {
+        otherCopains[k] = {
+          "owner": v['owner'],
+          "version": v['version'],
+        };
+      });
+    });
+
+    notifyListeners();
+  }
+
+
+  // Le périphérique choisi
+  BluetoothDevice? _selectedDevice;
+
+  // La connexion série active
+  BluetoothConnection? _connection;
+
+  // Buffer des messages reçus
+  final List<String> _messages = [];
+
+  // ---------- Getters ----------
+  BluetoothDevice? get selectedDevice => _selectedDevice;
+  BluetoothConnection? get connection => _connection;
+  List<String> get messages => List.unmodifiable(_messages);
+  bool get isConnected => _connection != null && _connection!.isConnected;
+
+  // ---------- Mutations ----------
+  Future<void> selectDevice(BluetoothDevice device) async {
+    _selectedDevice = device;
+    notifyListeners();
+  }
+
+  /// Ouvre la connexion série avec le device sélectionné.
+  Future<void> connect() async {
+    if (_selectedDevice == null) {
+      throw StateError('Aucun appareil sélectionné');
+    }
+    try {
+      _connection = await BluetoothConnection.toAddress(_selectedDevice!.address);
+      // Écoute les données entrantes
+      _connection!.input?.listen(_onDataReceived).onDone(() {
+        // Déconnexion côté serveur ou perte de lien
+        disconnect();
+      });
+      notifyListeners();
+    } catch (e) {
+      rethrow;
+    }
+  }
+
+  void _onDataReceived(Uint8List data) {
+    // Convertir le flux brut en texte UTF‑8
+    final String incoming = String.fromCharCodes(data);
+    _messages.add(incoming);
+    notifyListeners();
+  }
+
+  /// Envoie une chaîne de caractères vers l’ESP32.
+  void send(String text) {
+    if (!isConnected) return;
+    _connection!.output.add(Uint8List.fromList(text.codeUnits));
+    _connection!.output.allSent; // assure que le buffer est vidé
+    // Optionnel : ajouter le texte envoyé au log local
+    _messages.add('➡️ $text');
+    notifyListeners();
+  }
+
+  /// Ferme proprement la connexion.
+  Future<void> disconnect() async {
+    await _connection?.close();
+    _connection = null;
+    notifyListeners();
+  }
+
+  /// Nettoie le journal (utile quand on revient sur l’écran).
+  void clearLog() {
+    _messages.clear();
     notifyListeners();
   }
 }
@@ -63,8 +224,16 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
     });
   }
 
+  void loadAppData(appState) {
+    // Kick off the async load (does not block UI thread)
+    appState.loadContextFromStorage();
+  }
+
+
   @override
   Widget build(BuildContext context) {
+    var appState = context.watch<CopainAppState>();
+    WidgetsBinding.instance.addPostFrameCallback((_) => loadAppData(appState));
     return Scaffold(
       body: _widgetOptions.elementAt(_selectedIndex),
       bottomNavigationBar: BottomNavigationBar(
@@ -93,95 +262,3 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
     );
   }
 }
-
-
-
-
-
-  //   var appState = context.watch<CopainAppState>();
-  //   var pair = appState.current;
-
-  //   return Scaffold(
-  //     body: Center(
-  //       child: Column(
-  //         spacing: 20,
-  //         mainAxisAlignment: MainAxisAlignment.center,
-  //         children: [
-  //           Text('A random idea:'),
-  //           BigCard(pair: pair),
-  //           ElevatedButton(
-  //             onPressed: () {
-  //               appState.getNext();
-  //             },
-  //             child: Text('Next'),
-  //           ),
-        
-  //         ],
-  //       ),
-  //     ),
-  //   );
-  // }
-//}
-
-// class BigCard extends StatelessWidget {
-//   const BigCard({
-//     super.key,
-//     required this.pair,
-//   });
-
-//   final WordPair pair;
-
-//   @override
-//   Widget build(BuildContext context) {
-//     final theme = Theme.of(context);
-
-//     final style = theme.textTheme.displayMedium!.copyWith(
-//       color: theme.colorScheme.onPrimary,
-//     );
-
-//     return Card(
-//       color: theme.colorScheme.primary,
-//       child: Padding(
-//         padding: const EdgeInsets.all(20.0),
-//         child: Text(
-//           pair.asCamelCase, 
-//           style: style,
-//           semanticsLabel: "${pair.first} ${pair.second}",
-//         ),
-//       ),
-//     );
-//   }
-// }
-
-
-
-
-// try {
-              //   print('Connecting to server');
-              //   var socket = await Socket.connect('159.26.112.14', 47184); // Connect to server
-              //   print('Connected to server');
-
-              //   // Send data to the server
-              //   socket.write('LIST_FILES');
-
-                
-              //   // Listen for responses from the server
-              //   socket.listen(
-              //     (data) {
-              //       print(String.fromCharCodes(data).trim());
-              //     },
-              //     onDone: () {
-              //       print('Connection closed by server');
-              //       socket.destroy();
-              //     },
-              //     onError: (error) {
-              //       print('Error: $error');
-              //     },
-              //   );
-
-              //   // Close the connection after sending a message
-              //   await Future.delayed(Duration(seconds: 2));
-              //   socket.close();
-              // } catch (e) {
-              //   print('Unable to connect: $e');
-              // }

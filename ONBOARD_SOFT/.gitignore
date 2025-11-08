@@ -7,3 +7,4 @@ Include/
 *.log
 *.conf
 *.cfg
+*.env
